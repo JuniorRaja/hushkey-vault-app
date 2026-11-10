@@ -32,7 +32,7 @@ interface ShareActions {
   accessShare: (token: string, key: string, password?: string) => Promise<any>;
   fetchShareMetadata: (token: string) => Promise<any>;
   verifyPasswordAndDecrypt: (share: any, key: string, password?: string) => Promise<any>;
-  recordShareAccess: (shareId: string, oneTimeAccess: boolean) => Promise<void>;
+  recordShareAccess: (shareToken: string) => Promise<void>;
   getShareUrl: (shareId: string, masterKey: Uint8Array) => Promise<string>;
 }
 
@@ -146,20 +146,16 @@ export const useShareStore = create<ShareState & ShareActions>((set, get) => ({
   },
 
   accessShare: async (token, key, password) => {
-    const { data: shares, error } = await supabase
-      .from("shares")
-      .select("*")
-      .eq("share_token", token);
+    // Token-gated RPC: server enforces revocation, expiry and max views.
+    const { data: shares, error } = await supabase.rpc("get_share_by_token", {
+      p_token: token,
+    });
 
     if (error) throw error;
-    if (!shares || shares.length === 0) throw new Error("Share not found");
+    if (!shares || shares.length === 0)
+      throw new Error("Share not found, expired, or revoked");
 
     const share = shares[0];
-    if (share.revoked) throw new Error("Share has been revoked");
-    if (share.expires_at && new Date(share.expires_at) < new Date())
-      throw new Error("Share has expired");
-    if (share.max_views && share.view_count >= share.max_views)
-      throw new Error("Maximum views reached");
 
     if (share.password_protected) {
       if (!password) throw new Error("Password required");
@@ -173,45 +169,22 @@ export const useShareStore = create<ShareState & ShareActions>((set, get) => ({
       shareKey
     );
 
-    const now = new Date().toISOString();
-    const updateData: any = {
-      view_count: (share.view_count || 0) + 1,
-      last_accessed_at: now,
-    };
-
-    if (share.one_time_access) {
-      updateData.revoked = true;
-      updateData.revoked_at = now;
-    }
-
-    await supabase.from("shares").update(updateData).eq("id", share.id);
-
-    await supabase.from("share_access_logs").insert({
-      share_id: share.id,
-      accessed_at: now,
-      access_granted: true,
-    });
+    await supabase.rpc("record_share_access", { p_token: token });
 
     return decryptedData;
   },
 
   fetchShareMetadata: async (token) => {
-    const { data: shares, error } = await supabase
-      .from("shares")
-      .select("*")
-      .eq("share_token", token);
+    // Token-gated RPC: server enforces revocation, expiry and max views.
+    const { data: shares, error } = await supabase.rpc("get_share_by_token", {
+      p_token: token,
+    });
 
     if (error) throw error;
-    if (!shares || shares.length === 0) throw new Error("Share not found");
+    if (!shares || shares.length === 0)
+      throw new Error("Share not found, expired, or revoked");
 
-    const share = shares[0];
-    if (share.revoked) throw new Error("Share has been revoked");
-    if (share.expires_at && new Date(share.expires_at) < new Date())
-      throw new Error("Share has expired");
-    if (share.max_views && share.view_count >= share.max_views)
-      throw new Error("Maximum views reached");
-
-    return share;
+    return shares[0];
   },
 
   verifyPasswordAndDecrypt: async (share, key, password) => {
@@ -230,31 +203,9 @@ export const useShareStore = create<ShareState & ShareActions>((set, get) => ({
     return decryptedData;
   },
 
-  recordShareAccess: async (shareId, oneTimeAccess) => {
-    const now = new Date().toISOString();
-    const { data: currentShare } = await supabase
-      .from("shares")
-      .select("view_count")
-      .eq("id", shareId)
-      .single();
-
-    const updateData: any = {
-      view_count: (currentShare?.view_count || 0) + 1,
-      last_accessed_at: now,
-    };
-
-    if (oneTimeAccess) {
-      updateData.revoked = true;
-      updateData.revoked_at = now;
-    }
-
-    await supabase.from("shares").update(updateData).eq("id", shareId);
-
-    await supabase.from("share_access_logs").insert({
-      share_id: shareId,
-      accessed_at: now,
-      access_granted: true,
-    });
+  recordShareAccess: async (shareToken) => {
+    // Atomic server-side increment, access log, and one-time revocation.
+    await supabase.rpc("record_share_access", { p_token: shareToken });
   },
 
   getShareUrl: async (shareId, masterKey) => {

@@ -151,7 +151,7 @@ const ShareAccess: React.FC = () => {
       setLoading(false)
       
       // Record the access after successful decryption
-      await recordShareAccess(share.id, share.one_time_access)
+      await recordShareAccess(share.share_token)
     } catch (err: any) {
       if (err.message.toLowerCase().includes('incorrect password')) {
         setPasswordError('Incorrect password')
